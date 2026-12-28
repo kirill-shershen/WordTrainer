@@ -1,0 +1,63 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WordTrainer",
+  "version": "../package.json",
+  "identifier": "app.wordtrainer.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "WordTrainer",
+        "width": 1040,
+        "height": 720,
+        "minWidth": 720,
+        "minHeight": 520
+      },
+      {
+        "label": "quick-add",
+        "title": "Add word",
+        "width": 440,
+        "height": 330,
+        "resizable": false,
+        "minimizable": false,
+        "maximizable": false,
+        "visible": false,
+        "center": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true
+      },
+      {
+        "label": "card",
+        "title": "Word",
+        "width": 560,
+        "height": 640,
+        "minWidth": 420,
+        "minHeight": 360,
+        "minimizable": false,
+        "maximizable": false,
+        "visible": false,
+        "center": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visibleOnAllWorkspaces": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "category": "Education",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": { "minimumSystemVersion": "12.0" }
+  }
+}

@@ -1,0 +1,48 @@
+[package]
+name = "wordtrainer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anthropic = { version = "=0.5.0", features = ["schemars"] }
+chrono = { version = "0.4", features = ["serde"] }
+csv = "1"
+html-escape = "0.2"
+keyring = "4"
+regex = "1"
+rusqlite = { version = "0.44", features = ["bundled", "backup", "functions", "collation"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-tts = "0.3"
+tempfile = "3"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+zstd = "0.14"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[dev-dependencies]
+anthropic = { version = "=0.5.0", features = ["schemars", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+# Less debug info: builds are faster and take much less disk space.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+lto = "thin"
