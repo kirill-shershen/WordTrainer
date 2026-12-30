@@ -7,9 +7,9 @@ The app works on macOS 12 and newer. A Windows version is planned. The interface
 ## Features
 
 - **Dictionary.** Decks of words with translations, transcription, grammar, examples, hints and notes.
-- **Import from Anki.** `.apkg` and `.txt` files. You choose the fields and see a preview. Duplicates are skipped.
+- **Import from Anki.** `.apkg` and `.txt` files. You choose the fields and see a preview. Duplicates and words that you deleted from their cards are skipped.
 - **Training.** Cards, typing with highlighted typos, and listening with a system voice.
-- **Words during the day.** Notifications show a word without its translation. Click one to open the card, check yourself and rate how well you know the word. You can set how many notifications come and at what time.
+- **Words during the day.** Notifications show a word without its translation. You see new words and words to review today, but not the ones scheduled for another day. Click one to open the card, check yourself and rate how well you know the word. You can set how many notifications come and at what time.
 - **AI.** Fills translations, examples and hints. Nothing goes to the dictionary until you confirm it.
 - **Quick add.** Control+Option+W opens a small window from any app. You can change the shortcut.
 - **Statistics and backups.** Reviews and accuracy for 30 days, a forecast for 14 days, and daily backups.
@@ -30,7 +30,7 @@ The app is saved to `src-tauri/target/release/bundle/macos/WordTrainer.app`. Mov
 ### Setup
 
 - **Notifications.** Allow them when macOS asks you the first time. By default they disappear after a few seconds. To keep them on the screen, open System Settings → Notifications → WordTrainer and choose the persistent style. Notifications come only while the app is running.
-- **AI.** You need your own Anthropic API key. Enter it in Settings; it is stored in the macOS Keychain. You pay for the requests from your API account, see the [cost estimate](docs/architecture.md#cost). Everything else works without a key.
+- **AI.** You need your own API key from Anthropic, OpenAI, Google Gemini or OpenRouter. In Settings, choose the provider, enter the key and choose a model. Keys are stored in the macOS Keychain. You pay the provider for the requests, see the [cost estimate](docs/architecture.md#cost) for Claude. Gemini and OpenRouter also have free models with limits. Everything else works without a key.
 
 ## Import from a text file
 
@@ -61,6 +61,7 @@ npm run build                              # needed before the first cargo test
 cd src-tauri
 cargo test                                 # database, import, backups, AI requests
 cargo test keychain -- --ignored           # uses the real Keychain
+cargo test real_services -- --ignored      # sends a wrong key to the real AI services
 APKG=/path/deck.apkg cargo test real_deck -- --ignored --nocapture   # your own deck
 ```
 

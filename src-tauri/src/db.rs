@@ -17,11 +17,12 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
+    ai::{Provider, CLAUDE},
     day::{day_end, day_of, day_start, now},
     error::{err, Result},
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA_V1: &str = "
 CREATE TABLE decks (
   id            INTEGER PRIMARY KEY,
@@ -62,6 +63,16 @@ CREATE INDEX reviews_time ON reviews (reviewed_at);
 CREATE INDEX reviews_word ON reviews (word_id, reviewed_at);
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
+/// Words that import must skip. They belong to a language, not to a deck: import can create a new deck.
+const SCHEMA_V2: &str = "
+CREATE TABLE ignored (
+  lang     TEXT NOT NULL,
+  term_key TEXT NOT NULL,
+  PRIMARY KEY (lang, term_key)
+) WITHOUT ROWID;
+";
+/// Main language of a deck `d`: "en" for "en-US".
+const DECK_LANG: &str = "lower(substr(d.learning_lang, 1, instr(d.learning_lang || '-', '-') - 1))";
 
 /// How many words one training session can have.
 const SESSION_LIMIT: i64 = 200;
@@ -140,6 +151,13 @@ pub struct WordInput {
     pub clear_draft: bool,
 }
 
+#[derive(Serialize, Default, Debug, PartialEq)]
+pub struct Imported {
+    pub added: usize,
+    pub duplicates: usize,
+    pub ignored: usize,
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Saved {
     pub id: i64,
@@ -176,6 +194,16 @@ pub struct Settings {
     pub words_from: String,
     pub words_to: String,
     pub shortcut: String,
+    pub ai_provider: Provider,
+    /// The chosen model of each provider, so that switching back keeps the choice.
+    pub ai_models: BTreeMap<Provider, String>,
+}
+
+impl Settings {
+    /// Empty if no model is chosen yet.
+    pub fn ai_model(&self) -> &str {
+        self.ai_models.get(&self.ai_provider).map_or("", String::as_str)
+    }
 }
 
 impl Default for Settings {
@@ -189,6 +217,8 @@ impl Default for Settings {
             words_from: "10:00".into(),
             words_to: "21:00".into(),
             shortcut: "Control+Alt+KeyW".into(),
+            ai_provider: Provider::Anthropic,
+            ai_models: BTreeMap::from([(Provider::Anthropic, CLAUDE.into())]),
         }
     }
 }
@@ -321,13 +351,21 @@ impl Db {
         if version > SCHEMA_VERSION {
             return err("The data was created by a newer version of WordTrainer. Update the app.");
         }
-        if version == 0 {
-            let tx = self.conn.transaction()?;
-            tx.execute_batch(SCHEMA_V1)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()?;
+        if version == SCHEMA_VERSION {
+            return Ok(());
         }
-        // Next schema version: call self.copy_to(before-update-vN.db) before the update.
+        // Restoring an old backup also gets here: keep the copy from the first update.
+        let copy = self.backups.join(format!("before-update-v{SCHEMA_VERSION}.db"));
+        if version > 0 && !copy.exists() {
+            self.copy_to(&copy)?;
+        }
+        let tx = self.conn.transaction()?;
+        if version < 1 {
+            tx.execute_batch(SCHEMA_V1)?;
+        }
+        tx.execute_batch(SCHEMA_V2)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -498,31 +536,58 @@ impl Db {
                 Saved { id, duplicate: false }
             }
         };
+        // The user added the word by hand, so it is wanted again.
+        tx.execute(
+            &format!(
+                "DELETE FROM ignored WHERE term_key = ?2
+                 AND lang = (SELECT {DECK_LANG} FROM decks d WHERE d.id = ?1)"
+            ),
+            params![w.deck_id, normalize(&w.term)],
+        )?;
         tx.commit()?;
         Ok(saved)
     }
 
-    pub fn delete_words(&mut self, ids: &[i64]) -> Result<()> {
+    /// `ignore`: import will also skip these words in the future.
+    pub fn delete_words(&mut self, ids: &[i64], ignore: bool) -> Result<()> {
         let tx = self.conn.transaction()?;
         for id in ids {
+            if ignore {
+                tx.execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO ignored (lang, term_key)
+                         SELECT {DECK_LANG}, w.term_key FROM words w JOIN decks d ON d.id = w.deck_id
+                         WHERE w.id = ?1"
+                    ),
+                    [id],
+                )?;
+            }
             tx.execute("DELETE FROM words WHERE id = ?1", [id])?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Adds all words or none. Returns the number of added words and duplicates.
-    pub fn import_words(&mut self, words: &[WordInput]) -> Result<(usize, usize)> {
+    /// Adds all words or none.
+    pub fn import_words(&mut self, words: &[WordInput]) -> Result<Imported> {
         let created = now();
         let tx = self.conn.transaction()?;
-        let mut added = 0;
+        let mut result = Imported::default();
+        let is_ignored = format!(
+            "SELECT 1 FROM decks d JOIN ignored i ON i.lang = {DECK_LANG}
+             WHERE d.id = ?1 AND i.term_key = ?2"
+        );
         for word in words {
-            if !insert_word(&tx, word, created)?.duplicate {
-                added += 1;
+            if tx.prepare_cached(&is_ignored)?.exists(params![word.deck_id, normalize(&word.term)])? {
+                result.ignored += 1;
+            } else if insert_word(&tx, word, created)?.duplicate {
+                result.duplicates += 1;
+            } else {
+                result.added += 1;
             }
         }
         tx.commit()?;
-        Ok((added, words.len() - added))
+        Ok(result)
     }
 
     /// The word could be changed or deleted during the request: then the draft is not needed.
@@ -552,15 +617,16 @@ impl Db {
         )?)
     }
 
-    /// A word for a notification: first the words to review, then the ones in progress, then new ones.
+    /// A word for a notification: first the words to review today, then any new word. The daily limit
+    /// of new words is only for training. A word scheduled for another day is never shown.
     /// `shown`: words already shown today; they repeat only when there are no others.
     pub fn reminder_word(&self, shown: &[i64]) -> Result<Option<Word>> {
         let word = self
             .conn
             .query_row(
-                "SELECT * FROM words WHERE translations <> '[]'
+                "SELECT * FROM words WHERE translations <> '[]' AND (fsrs_card IS NULL OR due_at < ?2)
                  AND id NOT IN (SELECT value FROM json_each(?1))
-                 ORDER BY coalesce(due_at < ?2, 0) DESC, fsrs_card IS NULL, random() LIMIT 1",
+                 ORDER BY fsrs_card IS NULL, random() LIMIT 1",
                 params![serde_json::to_string(shown)?, day_end(day_of(now()))],
                 read_word,
             )
@@ -845,6 +911,55 @@ pub mod tests {
     }
 
     #[test]
+    fn import_skips_ignored_words() {
+        let (_d, mut db, deck) = open();
+        let new_deck = |name: &str, lang: &str| {
+            db.save_deck(&Deck { id: None, name: name.into(), learning_lang: lang.into(), ..db.list_decks().unwrap().remove(0) })
+                .unwrap()
+        };
+        let (us, german) = (new_deck("US", "en-US"), new_deck("German", "de"));
+        let id = db.save_word(&word(deck, "Café")).unwrap().id;
+        let plain = db.save_word(&word(deck, "tea")).unwrap().id;
+        db.delete_words(&[id], true).unwrap();
+        db.delete_words(&[plain], false).unwrap();
+
+        let result = |added, duplicates, ignored| Imported { added, duplicates, ignored };
+        let file = |deck| [word(deck, "CAFE\u{301}"), word(deck, "tea")];
+        assert_eq!(db.import_words(&file(deck)).unwrap(), result(1, 0, 1));
+        assert_eq!(db.import_words(&file(us)).unwrap(), result(1, 0, 1));
+        assert_eq!(db.import_words(&file(german)).unwrap(), result(2, 0, 0));
+
+        // A word added by hand is not ignored any more.
+        assert!(!db.save_word(&word(deck, "café")).unwrap().duplicate);
+        assert_eq!(db.import_words(&file(us)).unwrap(), result(1, 1, 0));
+    }
+
+    #[test]
+    fn updates_old_database_and_keeps_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Connection::open(dir.path().join("wordtrainer.db")).unwrap();
+        old.execute_batch(SCHEMA_V1).unwrap();
+        old.execute_batch(
+            "INSERT INTO decks VALUES (1, 'Old', 'en', 'ru', NULL);
+             INSERT INTO words (deck_id, term, term_key, created_at) VALUES (1, 'house', 'house', 1);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(old);
+        let mut db = Db::open(dir.path()).unwrap();
+        assert_eq!(db.list_words(None, "", "all", 10, 0).unwrap().total, 1);
+        let copy = db.backups.join("before-update-v2.db");
+        assert_eq!(user_version(&Connection::open(&copy).unwrap()).unwrap(), 1);
+        db.delete_words(&[1], true).unwrap();
+
+        // A backup in the old format is updated too.
+        db.restore(&copy).unwrap();
+        assert_eq!(db.import_words(&[word(1, "house"), word(1, "tea")]).unwrap().added, 1);
+        drop(db);
+        Db::open(dir.path()).unwrap();
+    }
+
+    #[test]
     fn search_ignores_non_ascii_case() {
         let (_d, mut db, deck) = open();
         db.save_word(&word(deck, "house")).unwrap();
@@ -878,21 +993,33 @@ pub mod tests {
     }
 
     #[test]
-    fn reminder_prefers_due_words_and_avoids_repeats() {
+    fn reminder_shows_due_and_new_words_but_not_later_ones() {
         let (_d, mut db, deck) = open();
         assert!(db.reminder_word(&[]).unwrap().is_none());
         let ids: Vec<i64> =
-            ["new", "learning", "due"].iter().map(|t| db.save_word(&word(deck, t)).unwrap().id).collect();
+            ["new", "later", "due"].iter().map(|t| db.save_word(&word(deck, t)).unwrap().id).collect();
         db.save_word(&WordInput { translations: vec![], ..word(deck, "raw") }).unwrap();
-        db.save_review(&review(ids[1], 3, now() + 86_400_000 * 5)).unwrap();
+        let in_three_days = now() + 86_400_000 * 3;
+        db.save_review(&review(ids[1], 3, in_three_days)).unwrap();
         db.save_review(&review(ids[2], 3, now() - 1)).unwrap();
         let mut shown = Vec::new();
-        for expected in ["due", "learning", "new"] {
+        for expected in ["due", "new"] {
             let w = db.reminder_word(&shown).unwrap().unwrap();
             assert_eq!(w.term, expected);
             shown.push(w.id);
         }
+        // Everything was shown: a new round starts, still without "later".
         assert_eq!(db.reminder_word(&shown).unwrap().unwrap().term, "due");
+
+        // The daily limit of new words does not stop notifications.
+        db.save_settings(&Settings { new_per_day: 0, ..db.settings().unwrap() }).unwrap();
+        assert_eq!(db.reminder_word(&[ids[2]]).unwrap().unwrap().term, "new");
+
+        // All words are scheduled for later: nothing to show today.
+        db.save_review(&review(ids[0], 3, in_three_days)).unwrap();
+        db.save_review(&review(ids[2], 3, in_three_days)).unwrap();
+        assert!(db.reminder_word(&shown).unwrap().is_none());
+        assert!(db.reminder_word(&[]).unwrap().is_none());
     }
 
     #[test]
@@ -901,6 +1028,14 @@ pub mod tests {
         db.set_value("settings", r#"{"new_per_day":5,"reminder_time":"08:00"}"#).unwrap();
         let s = db.settings().unwrap();
         assert_eq!((s.new_per_day, s.words_per_day), (5, 10));
+        assert_eq!((s.ai_provider, s.ai_model()), (Provider::Anthropic, CLAUDE));
+        db.save_settings(&Settings { ai_provider: Provider::OpenAi, ..s }).unwrap();
+        let mut s = db.settings().unwrap();
+        assert_eq!(s.ai_model(), "");
+        s.ai_models.insert(Provider::OpenAi, "gpt".into());
+        db.save_settings(&s).unwrap();
+        assert_eq!(db.settings().unwrap(), s);
+        assert!(db.get_value("settings").unwrap().unwrap().contains(r#""openai":"gpt""#));
         assert!(db.save_settings(&s).is_ok());
         assert!(db.save_settings(&Settings { words_per_day: 0, ..s.clone() }).is_err());
         assert!(db.save_settings(&Settings { words_from: "21:00".into(), ..s.clone() }).is_err());
@@ -1007,8 +1142,8 @@ pub mod tests {
     fn large_deck_is_fast() {
         let (_d, mut db, deck) = open();
         let words: Vec<_> = (0..20_000).map(|i| word(deck, &format!("word {i}"))).collect();
-        assert_eq!(db.import_words(&words).unwrap(), (20_000, 0));
-        assert_eq!(db.import_words(&words[..5]).unwrap(), (0, 5));
+        assert_eq!(db.import_words(&words).unwrap().added, 20_000);
+        assert_eq!(db.import_words(&words[..5]).unwrap().duplicates, 5);
         let limit = if cfg!(debug_assertions) { 1000 } else { 100 };
         for (name, run) in [
             ("search", Box::new(|| drop(db.list_words(None, "übung", "all", 100, 0).unwrap())) as Box<dyn Fn()>),

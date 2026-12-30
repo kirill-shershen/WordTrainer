@@ -274,7 +274,7 @@ pub fn show_sample(app: &AppHandle) -> Result<()> {
     let word = app.state::<State>().db().reminder_word(&[])?;
     match word {
         Some(word) => notify_word(app, &word),
-        None => err("There are no words with a translation yet."),
+        None => err("There are no new words and no words to review today, so there is nothing to show."),
     }
 }
 

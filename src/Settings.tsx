@@ -1,7 +1,7 @@
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { ask, open, save } from '@tauri-apps/plugin-dialog'
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { api, type Settings as Values, type SettingsView } from './api'
+import { api, type Model, type Provider, type Settings as Values, type SettingsView } from './api'
 import { attempt, Field, notify, rawInput } from './ui'
 
 const MODIFIERS = ['Control', 'Alt', 'Shift', 'Super'] as const
@@ -34,16 +34,12 @@ function every(s: Values): string {
 
 export function Settings(props: { changed: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null)
-  const [hasKey, setHasKey] = useState<boolean | null>(null)
-  const [key, setKey] = useState('')
-  const [checking, setChecking] = useState(false)
   const [failures, setFailures] = useState(0)
   const [autostart, setAutostart] = useState(false)
 
   const load = () => attempt(async () => setView(await api.getSettings()))
   useEffect(() => {
     void load()
-    void attempt(async () => setHasKey(await api.hasApiKey()))
     void attempt(async () => setAutostart(await isEnabled()))
   }, [])
 
@@ -58,18 +54,6 @@ export function Settings(props: { changed: () => void }) {
     // The fields are created again and show the saved values instead of the rejected ones.
     if (!saved) setFailures((n) => n + 1)
     await load()
-  }
-
-  async function saveKey(e: FormEvent) {
-    e.preventDefault()
-    setChecking(true)
-    await attempt(async () => {
-      await api.setApiKey(key)
-      setKey('')
-      setHasKey(true)
-      notify('The key was checked and saved.')
-    })
-    setChecking(false)
   }
 
   async function backup() {
@@ -213,33 +197,7 @@ export function Settings(props: { changed: () => void }) {
         {view.shortcut_error && <p className="banner error">{view.shortcut_error}</p>}
 
         <h2>AI</h2>
-        {hasKey ? (
-          <div className="toolbar">
-            <span>The Anthropic API key is saved in the system password storage.</span>
-            <button
-              onClick={() =>
-                attempt(async () => {
-                  await api.deleteApiKey()
-                  setHasKey(false)
-                })
-              }
-            >
-              Delete key
-            </button>
-          </div>
-        ) : (
-          <form onSubmit={saveKey}>
-            <Field
-              label="Anthropic API key"
-              hint="You can create a key at platform.claude.com. AI gets the word, the context, the languages and the filled fields. Anthropic keeps request data for 30 days."
-            >
-              <input type="password" {...rawInput} required value={key} onChange={(e) => setKey(e.target.value)} />
-            </Field>
-            <button className="primary" disabled={checking}>
-              {checking ? 'Checking…' : 'Check and save'}
-            </button>
-          </form>
-        )}
+        <AiSettings key={values.ai_provider} values={values} update={update} />
 
         <h2>Data</h2>
         <p className="muted">
@@ -251,5 +209,122 @@ export function Settings(props: { changed: () => void }) {
         </div>
       </div>
     </section>
+  )
+}
+
+const PROVIDERS: Record<Provider, { name: string; site: string; privacy: string }> = {
+  anthropic: {
+    name: 'Anthropic',
+    site: 'platform.claude.com',
+    privacy: 'Anthropic can keep request data for 30 days.',
+  },
+  openai: { name: 'OpenAI', site: 'platform.openai.com/api-keys', privacy: '' },
+  gemini: {
+    name: 'Google Gemini',
+    site: 'aistudio.google.com/apikey',
+    privacy: 'Some models have a free tier, but Google uses the data from free requests to improve its products.',
+  },
+  openrouter: {
+    name: 'OpenRouter',
+    site: 'openrouter.ai/keys',
+    privacy: 'It passes requests to other companies. Each model has its own data rules.',
+  },
+}
+
+/** Provider, key and model. It is created again for each provider. */
+function AiSettings({ values, update }: { values: Values; update: (part: Partial<Values>) => Promise<void> }) {
+  const provider = values.ai_provider
+  const { name, site, privacy } = PROVIDERS[provider]
+  const model = values.ai_models[provider] ?? ''
+  const [hasKey, setHasKey] = useState<boolean | null>(null)
+  const [key, setKey] = useState('')
+  const [checking, setChecking] = useState(false)
+  const [models, setModels] = useState<Model[] | null>(null)
+
+  useEffect(() => {
+    void attempt(async () => setHasKey(await api.hasApiKey(provider)))
+  }, [provider])
+  useEffect(() => {
+    if (hasKey) void attempt(async () => setModels(await api.listModels(provider)))
+  }, [provider, hasKey])
+
+  async function saveKey(e: FormEvent) {
+    e.preventDefault()
+    setChecking(true)
+    await attempt(async () => {
+      await api.setApiKey(provider, key)
+      setKey('')
+      setHasKey(true)
+      notify('The key was checked and saved.')
+    })
+    setChecking(false)
+  }
+
+  return (
+    <>
+      <Field label="Provider">
+        <select
+          value={provider}
+          disabled={checking}
+          onChange={(e) => update({ ai_provider: e.target.value as Provider })}
+        >
+          {Object.entries(PROVIDERS).map(([id, p]) => (
+            <option key={id} value={id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {hasKey === false && (
+        <form onSubmit={saveKey}>
+          <Field
+            label={`${name} API key`}
+            hint={`You can create a key at ${site}. AI gets the word, the context, the languages and the filled fields. ${privacy}`}
+          >
+            <input type="password" {...rawInput} required value={key} onChange={(e) => setKey(e.target.value)} />
+          </Field>
+          <button className="primary" disabled={checking}>
+            {checking ? 'Checking…' : 'Check and save'}
+          </button>
+        </form>
+      )}
+      {hasKey && (
+        <>
+          <Field label="Model" hint="The price depends on the model. You can see the prices on the website of the service.">
+            <select
+              value={model}
+              onChange={(e) => update({ ai_models: { ...values.ai_models, [provider]: e.target.value } })}
+            >
+              {!model && (
+                <option value="" disabled>
+                  {models ? 'Choose a model' : 'Loading…'}
+                </option>
+              )}
+              {/* The saved model stays visible while the list loads or if it is no longer there. */}
+              {model && !models?.some((m) => m.id === model) && <option value={model}>{model}</option>}
+              {models?.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <div className="toolbar">
+            <span>The {name} API key is saved in the system password storage.</span>
+            <button
+              onClick={() =>
+                attempt(async () => {
+                  await api.deleteApiKey(provider)
+                  setHasKey(false)
+                  setModels(null)
+                })
+              }
+            >
+              Delete key
+            </button>
+          </div>
+        </>
+      )}
+    </>
   )
 }

@@ -109,6 +109,7 @@ export function Import(props: { decks: Deck[]; changed: () => void }) {
           <b>Added: {words(result.added)}.</b>
           <ul>
             <li>Skipped duplicates: {result.duplicates}</li>
+            <li>Skipped because you deleted them from the card: {result.ignored}</li>
             <li>Skipped without a word: {result.no_term}</li>
             <li>Skipped without a translation: {result.no_translation}</li>
           </ul>

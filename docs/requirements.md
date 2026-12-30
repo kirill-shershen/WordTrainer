@@ -42,7 +42,7 @@ The app is first made for personal use and later will be published for everyone.
 
 - **D1.** The user can create, rename and delete a deck. When creating a deck, the user chooses the language to learn and the native language.
 - **D2.** Word fields: the word itself, one or more translations, transcription or reading, grammar, examples with translations, a hint and a note. The word and at least one translation are required.
-- **D3.** The user can search, edit and delete words. Deleting a deck or words needs a confirmation that shows how many words will be deleted. One word can also be deleted from its card in training or in the notification window, also with a confirmation.
+- **D3.** The user can search, edit and delete words. Deleting a deck or words needs a confirmation that shows how many words will be deleted. One word can also be deleted from its card in training or in the notification window, also with a confirmation. In this case the word is also ignored: import skips it in all decks with the same language to learn. Adding the word by hand removes it from the ignore list. Deleting words in the dictionary list does not ignore them.
 - **D4.** A deck cannot have two equal words. If the user tries to add a duplicate, the existing word opens.
 - **D5.** Any field can be filled by hand: the app works without the internet and without an API key.
 
@@ -52,7 +52,7 @@ The app is first made for personal use and later will be published for everyone.
 - **I2.** The user chooses a deck and sets which Anki fields are the word, translation, transcription and example. This is set separately for each note type in the file.
 - **I3.** Before the import, the user sees the first notes as they will look in the dictionary.
 - **I4.** Only text is imported. HTML tags and media links are removed, and Anki progress is not imported.
-- **I5.** Notes without a word or a translation are skipped, and so are duplicates. The result shows how many words were added and how many were skipped for each reason.
+- **I5.** Notes without a word or a translation are skipped, and so are duplicates and ignored words (D3). The result shows how many words were added and how many were skipped for each reason.
 - **I6.** If there is an error, nothing is imported: the dictionary never gets half of a deck.
 - **I7.** In a text file, the headers `#separator`, `#html`, `#deck`, `#notetype` and `#columns` are used. Other headers, including `#tags`, are skipped. The first line of the translation is split by commas and semicolons outside brackets, and the next lines go to the note. If the deck from `#deck` exists, it is selected automatically; if not, the app offers to create it.
 
@@ -62,7 +62,7 @@ The app is first made for personal use and later will be published for everyone.
 - **A2.** The user can add context, for example "bank, about a river", to get the right meaning.
 - **A3.** The result is saved as a draft. The user edits it and then accepts or rejects it. Fields that were filled before are not replaced unless the user chooses it. In training and in the word window, the "Fill with AI" button fills empty fields, and the data is saved after a confirmation.
 - **A4.** For imported words, AI can fill several selected words at once. The app shows the number of words before the start, the process can be stopped, and ready drafts are kept.
-- **A5.** The API key is entered in Settings, checked and kept in the system password storage. The app does not show it after saving.
+- **A5.** The user chooses the AI provider in Settings: Anthropic, OpenAI, Google Gemini or OpenRouter. Each provider has its own API key and model. The key is checked and kept in the system password storage, and the app does not show it after saving. The list of models comes from the provider. The app remembers the model of each provider.
 - **A6.** If there is an error (no network, wrong key, limit reached), the app explains the reason and keeps the word.
 
 ### 3.4. Training
@@ -102,7 +102,7 @@ The app is first made for personal use and later will be published for everyone.
 - **S4.** The "Add word" window has the word, the context and the deck (the last used one by default). Enter saves the word and starts AI, and the window stays open for the next word. Esc closes it. The draft can be opened at once or later.
 - **S5.** Once a day, at the set time, a notification comes if there are words to review. Reminders can be turned off.
 - **S6.** Start at login is turned on in Settings. Settings also say that reminders come only when the app is running.
-- **S7.** During the day, notifications with a word and its transcription come. They do not show the translation, so that the user can recall it. The user can turn them on or off and set the number a day (10 by default, from 1 to 100) and the time (from 10:00 to 21:00 by default). Notifications are spread evenly over this time. Words to review come first, then words in progress, then new ones. A word does not repeat during the day while there are others. Showing a word does not change its schedule. A click opens a small window with the card, like in training: the translation is visible at once, and there are ratings 1–4. A rating counts as a review.
+- **S7.** During the day, notifications with a word and its transcription come. They do not show the translation, so that the user can recall it. The user can turn them on or off and set the number a day (10 by default, from 1 to 100) and the time (from 10:00 to 21:00 by default). Notifications are spread evenly over this time. Words to review today come first, then new words in random order. The daily limit of new words is only for training and does not affect notifications. A word scheduled for another day is not shown. If there are no new words and nothing to review today, notifications do not come. A word does not repeat during the day while there are others. Showing a word does not change its schedule. A click opens a small window with the card, like in training: the translation is visible at once, and there are ratings 1–4. A rating counts as a review.
 
 ### 3.6. Statistics
 
@@ -116,7 +116,7 @@ The app is first made for personal use and later will be published for everyone.
 - **B1.** All data is kept on the computer. Only AI requests go to the internet: the word, context, languages and the filled fields of the word.
 - **B2.** The app makes a backup every day and keeps the last seven.
 - **B3.** A backup can be saved to a chosen place and restored from a file. The current data is saved before restoring.
-- **B4.** The API key is not included in backups.
+- **B4.** API keys are not included in backups.
 
 ### 3.8. Quality
 
@@ -161,8 +161,8 @@ Until there is a decision, the option in the second column is used.
 
 | Question | Used now | When to decide |
 |---|---|---|
-| Which AI provider? It was not discussed in the interview | Anthropic, one provider | Before publishing |
-| Which model? The strongest or a cheap one | Claude Opus 5.6; see the cost comparison in [section 5 of the architecture](architecture.md#5-ai) | After comparing models on real words |
+| Which AI provider? | The user chooses; Anthropic by default | Decided |
+| Which model? The strongest or a cheap one | The user chooses; Claude Opus 5.6 by default for Anthropic, no default for the others. See the cost comparison in [section 5 of the architecture](architecture.md#5-ai) | After comparing models on real words |
 | One schedule for a word, or a separate one for each mode? It is easier to recognize a word than to write it | One schedule. The mode of each answer is saved, so the schedule can be split later | After a month of use |
 | How to publish: free or paid, and where? | Not decided, it does not affect v1 | Before stage 7 |
 | Is an own API key convenient for ordinary users? | Yes for v1. The alternative needs a server and payments | Before stage 7 |

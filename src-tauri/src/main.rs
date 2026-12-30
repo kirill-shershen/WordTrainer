@@ -16,6 +16,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State as Shared, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
+use ai::Provider;
 use db::{Db, Deck, Review, Saved, Settings, Stats, Word, WordInput, WordList};
 use error::Result;
 
@@ -73,21 +74,21 @@ fn save_word(app: AppHandle, state: Shared<State>, word: WordInput) -> Result<Sa
 }
 
 #[tauri::command]
-fn delete_words(app: AppHandle, state: Shared<State>, ids: Vec<i64>) -> Result<()> {
-    state.db().delete_words(&ids)?;
+fn delete_words(app: AppHandle, state: Shared<State>, ids: Vec<i64>, ignore: bool) -> Result<()> {
+    state.db().delete_words(&ids, ignore)?;
     system::refresh_due(&app);
     Ok(())
 }
 
 #[tauri::command]
 async fn generate_draft(state: Shared<'_, State>, id: i64) -> Result<Word> {
-    let (word, langs) = {
+    let (word, langs, settings) = {
         let db = state.db();
         let word = db.get_word(id)?;
         let langs = db.deck_langs(word.deck_id)?;
-        (word, langs)
+        (word, langs, db.settings()?)
     };
-    let draft = ai::generate(&word, langs).await?;
+    let draft = ai::generate(&word, langs, settings.ai_provider, settings.ai_model()).await?;
     let db = state.db();
     db.set_draft(&word, &draft)?;
     db.get_word(id)
@@ -156,18 +157,23 @@ fn show_sample(app: AppHandle) -> Result<()> {
 }
 
 #[tauri::command(async)]
-fn has_api_key() -> Result<bool> {
-    ai::has_key()
+fn has_api_key(provider: Provider) -> Result<bool> {
+    ai::has_key(provider)
 }
 
 #[tauri::command]
-async fn set_api_key(key: String) -> Result<()> {
-    ai::set_key(&key).await
+async fn set_api_key(provider: Provider, key: String) -> Result<()> {
+    ai::set_key(provider, &key).await
 }
 
 #[tauri::command(async)]
-fn delete_api_key() -> Result<()> {
-    ai::delete_key()
+fn delete_api_key(provider: Provider) -> Result<()> {
+    ai::delete_key(provider)
+}
+
+#[tauri::command]
+async fn list_models(provider: Provider) -> Result<Vec<ai::Model>> {
+    ai::models(provider).await
 }
 
 #[tauri::command(async)]
@@ -211,8 +217,8 @@ struct WordPreview {
 
 #[derive(Serialize)]
 struct ImportResult {
-    added: usize,
-    duplicates: usize,
+    #[serde(flatten)]
+    words: db::Imported,
     no_term: usize,
     no_translation: usize,
 }
@@ -225,8 +231,8 @@ fn import_apkg(
     mappings: Vec<apkg::Mapping>,
 ) -> Result<ImportResult> {
     let c = apkg::Package::open(&path)?.convert(deck_id, &mappings, usize::MAX)?;
-    let (added, duplicates) = state.db().import_words(&c.words)?;
-    Ok(ImportResult { added, duplicates, no_term: c.no_term, no_translation: c.no_translation })
+    let words = state.db().import_words(&c.words)?;
+    Ok(ImportResult { words, no_term: c.no_term, no_translation: c.no_translation })
 }
 
 #[tauri::command(async)]
@@ -307,6 +313,7 @@ fn main() {
             has_api_key,
             set_api_key,
             delete_api_key,
+            list_models,
             inspect_apkg,
             preview_apkg,
             import_apkg,

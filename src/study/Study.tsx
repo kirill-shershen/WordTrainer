@@ -219,13 +219,13 @@ export function Session(props: {
     if (saving) return
     setSaving(true) // No rating is possible while the question is open.
     const removed = await attempt(async () => {
-      const ok = await ask(`Delete “${word.term}” and its review history from the dictionary? Your statistics will go down.`, {
+      const ok = await ask(`Delete “${word.term}” and its review history? Your statistics will go down. Import will skip this word from now on. To get it back, add it by hand.`, {
         title: 'Delete word',
         kind: 'warning',
         okLabel: 'Delete',
         cancelLabel: 'Cancel',
       })
-      if (ok) await api.deleteWords([word.id])
+      if (ok) await api.deleteWords([word.id], true)
       return ok
     })
     setSaving(false)

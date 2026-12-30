@@ -46,7 +46,7 @@ export function Words(props: { decks: Deck[]; version: number; changed: () => vo
       cancelLabel: 'Cancel',
     })
     if (!ok) return
-    await attempt(() => api.deleteWords(ids))
+    await attempt(() => api.deleteWords(ids, false))
     setSelected(new Set())
     changed()
   }

@@ -47,7 +47,7 @@ The line between the parts:
 | Database | SQLite with `rusqlite` | The same library reads the database inside APKG; import is one transaction |
 | Schedule | `ts-fsrs` 6, FSRS-6 model | A ready implementation (MIT) |
 | Voice | `tauri-plugin-tts` | System voices: `AVSpeechSynthesizer` on macOS, WinRT on Windows |
-| AI | Official Rust SDK `anthropic` | The key never gets to the WebView, and the answer is parsed into types |
+| AI | Official Rust SDK `anthropic`; `reqwest` for the other providers | The SDK already uses `reqwest`. The key never gets to the WebView after saving, and the answer is parsed into types |
 | API key | `keyring` | Keychain on macOS, Credential Manager on Windows |
 | System | Official Tauri plugins: `global-shortcut`, `notification`, `autostart`, `single-instance`, `dialog` | Ready solutions; the tray is a part of Tauri itself |
 
@@ -55,7 +55,7 @@ Why not `speechSynthesis` from the WebView: according to a [WebKit report](https
 
 ## 3. Data
 
-The file `wordtrainer.db` is in the app data folder. WAL and `foreign_keys` are on. The schema version is stored in `PRAGMA user_version`. A backup must be made before a schema update.
+The file `wordtrainer.db` is in the app data folder. WAL and `foreign_keys` are on. The schema version is stored in `PRAGMA user_version`. The current version is 2. Before a schema update, the app saves a copy to `backups/before-update-vN.db`.
 
 ```sql
 CREATE TABLE decks (
@@ -99,6 +99,12 @@ CREATE INDEX reviews_time ON reviews (reviewed_at);
 CREATE INDEX reviews_word ON reviews (word_id, reviewed_at);
 
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+CREATE TABLE ignored (                  -- since version 2: words that import skips
+  lang     TEXT NOT NULL,               -- main language: en for en-US
+  term_key TEXT NOT NULL,
+  PRIMARY KEY (lang, term_key)
+) WITHOUT ROWID;
 ```
 
 Rules:
@@ -145,7 +151,18 @@ The zero limit for short words is needed for Chinese characters: in a word of tw
 
 ## 5. AI
 
-Rust sends the request with `parse()`, which sets the answer schema and parses the answer into a struct:
+The provider and the model of each provider are in `settings`. Each provider has its own key in the system password storage.
+
+| Provider | Requests | Key check | Models in the list |
+|---|---|---|---|
+| Anthropic | Official SDK | List of models | Those that support `effort` and answers by a schema |
+| OpenAI | Chat Completions | List of models | Text models, chosen by name |
+| Google Gemini | Chat Completions, compatible address | List of models | Text models, chosen by name |
+| OpenRouter | Chat Completions | `GET /key`, because the list is public | Those that support `structured_outputs` |
+
+The last three share one function, `ask_chat`. It sends a strict JSON schema and reads the answer into the same struct.
+
+For Claude, Rust sends the request with `parse()`, which sets the answer schema and parses the answer into a struct:
 
 ```rust
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -162,10 +179,10 @@ struct Example { text: String, translation: String }
 ```
 
 - The request has the word, context, languages and the filled fields. Words from other people's decks are sent as data, separately from the instructions.
-- The `effort` level is `low`, because the task is short.
+- For Claude, the `effort` level is `low`, because the task is short. The other providers use their default settings.
 - Several words are processed one by one, and each draft is saved at once. Stopping means that the next words are not sent.
-- The SDK repeats requests after temporary failures. If the model refuses, or the answer is cut or does not match the schema, the user sees an error for this word and no draft is created.
-- If the model refuses, the server can switch to a fallback model (`fallbacks: "default"`, a beta feature). The same `parse()` reads the answer of the fallback model.
+- The Anthropic SDK repeats requests after temporary failures; for the other providers the user tries again. If the model refuses, or the answer is cut or does not match the schema, the user sees an error for this word and no draft is created.
+- If a Claude model refuses, the server can switch to a fallback model (`fallbacks: "default"`, a beta feature that is sent only to the models that accept it). The same `parse()` reads the answer of the fallback model.
 - The key, requests and answers are not written to logs.
 
 ### Cost
@@ -178,7 +195,7 @@ An estimate, not a measurement: 800 input and 800 output tokens for a word.
 | Claude Sonnet 5.6 (`claude-sonnet-5-6`) | $2 / $10 | about $0.01 | about $10 |
 | Claude Haiku 5.5 (`claude-haiku-5-5`) | $0.10 / $0.50 | about $0.0005 | about $0.5 |
 
-For single words the difference is small, but for big imported decks it matters. The app uses Claude Opus 5.6 now. The models still need to be compared on 30 words in the needed languages. Claude Opus 5.6 requires that Anthropic keeps request data for 30 days; this must be in the privacy policy before the app is published.
+For single words the difference is small, but for big imported decks it matters. Claude Opus 5.6 is the default. The models still need to be compared on 30 words in the needed languages. Claude Opus 5.6 requires that Anthropic keeps request data for 30 days; this must be in the privacy policy before the app is published.
 
 ## 6. Import
 
@@ -209,7 +226,7 @@ Details:
 - **Windows.** `main`, `quick-add` and `card` (one word from a notification). The last two are created hidden at the start, so that they open fast (Q3).
 - **Quick add.** The user types or pastes the word. The app does not read selected text from other apps: on macOS this needs a permission to control the computer.
 - **Reminders.** A Rust thread compares the time with the settings every 30 seconds. The daily reminder comes once. If the computer was asleep at the set time, it comes after waking up on the same day.
-- **Words during the day.** The display time is divided into equal intervals by the number of words, with one notification in each. The last interval and the words shown today are stored in `settings` under the key `shown_words`. So a restart does not cause repeats, and intervals missed during sleep do not add up.
+- **Words during the day.** The display time is divided into equal intervals by the number of words, with one notification in each. The word is one to review today or a new one; unlike training, there is no daily limit of new words. The last interval and the words shown today are stored in `settings` under the key `shown_words`. So a restart does not cause repeats, and intervals missed during sleep do not add up.
 - **Active window.** macOS does not show a banner of the active app if its delegate does not allow it. The notification library does not do this, so `system.rs` adds the needed method to the delegate at the start.
 - **One instance.** A second launch opens the app that is already running.
 - **Permissions.** Windows get only the Tauri permissions they need, and CSP blocks external scripts. Text from Anki and AI is shown as text, not as HTML.
@@ -225,7 +242,7 @@ src/                 interface: one file for each screen
 src-tauri/src/
   db.rs              schema, queries, backups
   apkg.rs            import
-  ai.rs              AI requests and the key
+  ai.rs              AI providers, models and keys
   system.rs          tray, menu, shortcut, reminders
   day.rs             study day limits
   main.rs            Tauri commands
@@ -236,8 +253,8 @@ Automatic tests are needed where a mistake damages data or learning:
 - answer check: typos, diacritics, Chinese characters, Arabic text;
 - queue and schedule: repeating a forgotten word, the limit of new words, the day change at 04:00;
 - import: three APKG formats, a text file, the stub, a damaged file;
-- database: duplicates, reviews, backup and restore;
-- AI: parsing the answer and errors, with a mock service.
+- database: duplicates, ignored words, schema update, reviews, backup and restore;
+- AI: parsing the answer and errors, and choosing suitable models, with a mock service.
 
 The tray, shortcuts, voices and notifications are checked by hand on each OS.
 
@@ -251,13 +268,14 @@ Checked on macOS 26 during development:
 | Global shortcut | Opens the "Add word" window over ordinary windows |
 | Voices | System voices for English, Japanese and Arabic are found |
 | Rust SDK `anthropic` | Builds; parsing of answers and errors is checked with a mock service |
+| Addresses of the four AI providers | All answer, and a wrong key is recognized (`real_services` test) |
 | Reminders, backups, tray, one instance | Work in the built app |
 
 Not checked yet:
 
 | Risk | What to check | Plan B |
 |---|---|---|
-| Real AI requests | 30 words in the needed languages with a manual check, model comparison | The user must check each draft (A3) |
+| Real AI requests | One word with each provider; 30 words in the needed languages with a manual check, model comparison | The user must check each draft (A3) |
 | The owner's Anki deck | The `real_deck` command from the [README](../README.md) | Export in the format for old Anki versions |
 | Sound quality and voices downloaded in macOS settings | The voice list in the deck settings | Direct use of `AVSpeechSynthesizer` |
 | The "Add word" window over a full-screen app | The shortcut in full-screen mode | Adding from the tray |
