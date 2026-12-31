@@ -111,6 +111,8 @@ pub fn setup(app: &App) -> Result<()> {
     #[cfg(target_os = "macos")]
     show_banners_in_foreground();
     handle_clicks(handle)?;
+    #[cfg(target_os = "macos")]
+    crate::service::start(handle);
     let handle = handle.clone();
     thread::spawn(move || loop {
         if let Err(e) = tick(&handle) {
@@ -326,13 +328,51 @@ fn show_banners_in_foreground() -> bool {
 }
 
 /// A click on a word opens its window, a click on the daily reminder opens training.
+/// A word without a translation cannot be reviewed yet: it opens in the editor with its draft.
 fn handle_clicks(app: &AppHandle) -> Result<()> {
     let handle = app.clone();
     app.notification().on_action(move |action| match action.notification().map(|n| n.id()) {
         Some(DAILY) | None => navigate(&handle, "study"),
-        Some(id) => show_card(&handle, id.into()),
+        Some(id) => {
+            let word = handle.state::<State>().db().get_word(id.into());
+            if word.is_ok_and(|w| w.translations.is_empty()) {
+                open_word(&handle, id.into());
+            } else {
+                show_card(&handle, id.into());
+            }
+        }
     })?;
     Ok(())
+}
+
+/// Saves a word that the user selected in another app and asks AI to fill it.
+#[cfg(target_os = "macos")]
+pub fn add_selected(app: &AppHandle, text: &str) {
+    let added = app.state::<State>().db().add_selected(text);
+    let show = |id: i64, title: &str, body: &str| {
+        if let Err(e) = notify(app, id as i32, title, body) {
+            eprintln!("Notification: {}", e.0);
+        }
+    };
+    match added {
+        Err(e) => show(DAILY.into(), "The word was not added", &e.0),
+        Ok((word, deck, true)) => show(word.id, &word.term, &format!("Already in “{deck}”")),
+        Ok((word, deck, false)) => {
+            let _ = app.emit("changed", ());
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let filled = crate::fill_word(&app.state::<State>(), word.id).await;
+                let _ = app.emit("changed", ());
+                let body = match filled {
+                    Ok(_) => format!("Added to “{deck}”. Click to check the translation from AI"),
+                    Err(e) => format!("Added to “{deck}” without a translation. {}", e.0),
+                };
+                if let Err(e) = notify(&app, word.id as i32, &word.term, &body) {
+                    eprintln!("Notification: {}", e.0);
+                }
+            });
+        }
+    }
 }
 
 pub fn open_word(app: &AppHandle, id: i64) {

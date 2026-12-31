@@ -101,6 +101,7 @@ button.link {
   background: none;
   padding: 0 0.3rem;
 }
+a,
 button.link {
   color: var(--accent);
   text-align: start;

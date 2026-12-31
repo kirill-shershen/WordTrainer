@@ -212,21 +212,22 @@ export function Settings(props: { changed: () => void }) {
   )
 }
 
-const PROVIDERS: Record<Provider, { name: string; site: string; privacy: string }> = {
+// `keys` is the page where the user creates a key. capabilities/default.json must allow each address.
+const PROVIDERS: Record<Provider, { name: string; keys: string; privacy: string }> = {
   anthropic: {
     name: 'Anthropic',
-    site: 'platform.claude.com',
+    keys: 'https://platform.claude.com/settings/keys',
     privacy: 'Anthropic can keep request data for 30 days.',
   },
-  openai: { name: 'OpenAI', site: 'platform.openai.com/api-keys', privacy: '' },
+  openai: { name: 'OpenAI', keys: 'https://platform.openai.com/api-keys', privacy: '' },
   gemini: {
     name: 'Google Gemini',
-    site: 'aistudio.google.com/apikey',
+    keys: 'https://aistudio.google.com/apikey',
     privacy: 'Some models have a free tier, but Google uses the data from free requests to improve its products.',
   },
   openrouter: {
     name: 'OpenRouter',
-    site: 'openrouter.ai/keys',
+    keys: 'https://openrouter.ai/keys',
     privacy: 'It passes requests to other companies. Each model has its own data rules.',
   },
 }
@@ -234,7 +235,7 @@ const PROVIDERS: Record<Provider, { name: string; site: string; privacy: string 
 /** Provider, key and model. It is created again for each provider. */
 function AiSettings({ values, update }: { values: Values; update: (part: Partial<Values>) => Promise<void> }) {
   const provider = values.ai_provider
-  const { name, site, privacy } = PROVIDERS[provider]
+  const { name, keys, privacy } = PROVIDERS[provider]
   const model = values.ai_models[provider] ?? ''
   const [hasKey, setHasKey] = useState<boolean | null>(null)
   const [key, setKey] = useState('')
@@ -275,11 +276,16 @@ function AiSettings({ values, update }: { values: Values; update: (part: Partial
           ))}
         </select>
       </Field>
+      <p>
+        <a href={keys} target="_blank" rel="noreferrer">
+          Create an API key on the {name} website
+        </a>
+      </p>
       {hasKey === false && (
         <form onSubmit={saveKey}>
           <Field
             label={`${name} API key`}
-            hint={`You can create a key at ${site}. AI gets the word, the context, the languages and the filled fields. ${privacy}`}
+            hint={`AI gets the word, the context, the languages and the filled fields. ${privacy}`}
           >
             <input type="password" {...rawInput} required value={key} onChange={(e) => setKey(e.target.value)} />
           </Field>

@@ -7,6 +7,15 @@
     "core:default",
     "dialog:default",
     "autostart:default",
-    "tts:default"
+    "tts:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://platform.claude.com/settings/keys" },
+        { "url": "https://platform.openai.com/api-keys" },
+        { "url": "https://aistudio.google.com/apikey" },
+        { "url": "https://openrouter.ai/keys" }
+      ]
+    }
   ]
 }

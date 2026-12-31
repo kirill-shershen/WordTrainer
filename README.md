@@ -12,6 +12,7 @@ The app works on macOS 12 and newer. A Windows version is planned. The interface
 - **Words during the day.** Notifications show a word without its translation. You see new words and words to review today, but not the ones scheduled for another day. Click one to open the card, check yourself and rate how well you know the word. You can set how many notifications come and at what time.
 - **AI.** Fills translations, examples and hints. Nothing goes to the dictionary until you confirm it.
 - **Quick add.** Control+Option+W opens a small window from any app. You can change the shortcut.
+- **Add from any app (macOS).** Select a word, right-click it and choose Services → Add to WordTrainer. The word goes to the "Saved words" deck, and AI prepares a translation for you to check. The menu item is there only while WordTrainer is running.
 - **Statistics and backups.** Reviews and accuracy for 30 days, a forecast for 14 days, and daily backups.
 
 ## Installation
@@ -30,7 +31,7 @@ The app is saved to `src-tauri/target/release/bundle/macos/WordTrainer.app`. Mov
 ### Setup
 
 - **Notifications.** Allow them when macOS asks you the first time. By default they disappear after a few seconds. To keep them on the screen, open System Settings → Notifications → WordTrainer and choose the persistent style. Notifications come only while the app is running.
-- **AI.** You need your own API key from Anthropic, OpenAI, Google Gemini or OpenRouter. In Settings, choose the provider, enter the key and choose a model. Keys are stored in the macOS Keychain. You pay the provider for the requests, see the [cost estimate](docs/architecture.md#cost) for Claude. Gemini and OpenRouter also have free models with limits. Everything else works without a key.
+- **AI.** You need your own API key from Anthropic, OpenAI, Google Gemini or OpenRouter. In Settings, choose the provider, open the link to create a key, enter the key and choose a model. Keys are stored in the macOS Keychain. You pay the provider for the requests, see the [cost estimate](docs/architecture.md#cost) for Claude. Gemini and OpenRouter also have free models with limits. Everything else works without a key.
 
 ## Import from a text file
 
@@ -56,7 +57,7 @@ The interface uses React and TypeScript, the core is written in Rust, and the ap
 
 ```bash
 npm run tauri dev                          # run for development
-npm test                                   # answer check, schedule, queue, AI drafts
+npm test                                   # answer check, schedule, queue, AI drafts, links
 npm run build                              # needed before the first cargo test
 cd src-tauri
 cargo test                                 # database, import, backups, AI requests

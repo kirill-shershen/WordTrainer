@@ -49,7 +49,7 @@ The line between the parts:
 | Voice | `tauri-plugin-tts` | System voices: `AVSpeechSynthesizer` on macOS, WinRT on Windows |
 | AI | Official Rust SDK `anthropic`; `reqwest` for the other providers | The SDK already uses `reqwest`. The key never gets to the WebView after saving, and the answer is parsed into types |
 | API key | `keyring` | Keychain on macOS, Credential Manager on Windows |
-| System | Official Tauri plugins: `global-shortcut`, `notification`, `autostart`, `single-instance`, `dialog` | Ready solutions; the tray is a part of Tauri itself |
+| System | Official Tauri plugins: `global-shortcut`, `notification`, `autostart`, `single-instance`, `dialog`, `opener` | Ready solutions; the tray is a part of Tauri itself |
 
 Why not `speechSynthesis` from the WebView: according to a [WebKit report](https://bugs.webkit.org/show_bug.cgi?id=290497), on macOS it does not show voices that the user downloaded in the system settings. This is critical for rare languages.
 
@@ -151,7 +151,7 @@ The zero limit for short words is needed for Chinese characters: in a word of tw
 
 ## 5. AI
 
-The provider and the model of each provider are in `settings`. Each provider has its own key in the system password storage.
+The provider and the model of each provider are in `settings`. Each provider has its own key in the system password storage. Settings has a link to the page where the user creates a key; the app can open only these four addresses.
 
 | Provider | Requests | Key check | Models in the list |
 |---|---|---|---|
@@ -224,7 +224,8 @@ Details:
 ## 7. System
 
 - **Windows.** `main`, `quick-add` and `card` (one word from a notification). The last two are created hidden at the start, so that they open fast (Q3).
-- **Quick add.** The user types or pastes the word. The app does not read selected text from other apps: on macOS this needs a permission to control the computer.
+- **Quick add.** The user types or pastes the word. The app does not read selected text from other apps by itself: on macOS this needs a permission to control the computer.
+- **Services.** The menu item for selected text is described in `Info.plist` (`NSServices`), and `service.rs` gets the text. macOS shows such items even when the app is closed. So at the start the app shows its item and at the exit hides it, in the same setting that System Settings uses (`NSServicesStatus` of `pbs`). This setting is not documented; the public function `NSSetShowsServicesMenuItem` does nothing on macOS 26. After a crash the item stays visible, and a click on it starts the app.
 - **Reminders.** A Rust thread compares the time with the settings every 30 seconds. The daily reminder comes once. If the computer was asleep at the set time, it comes after waking up on the same day.
 - **Words during the day.** The display time is divided into equal intervals by the number of words, with one notification in each. The word is one to review today or a new one; unlike training, there is no daily limit of new words. The last interval and the words shown today are stored in `settings` under the key `shown_words`. So a restart does not cause repeats, and intervals missed during sleep do not add up.
 - **Active window.** macOS does not show a banner of the active app if its delegate does not allow it. The notification library does not do this, so `system.rs` adds the needed method to the delegate at the start.
@@ -243,6 +244,7 @@ src-tauri/src/
   db.rs              schema, queries, backups
   apkg.rs            import
   ai.rs              AI providers, models and keys
+  service.rs         "Add to WordTrainer" in the menu of other apps (macOS)
   system.rs          tray, menu, shortcut, reminders
   day.rs             study day limits
   main.rs            Tauri commands

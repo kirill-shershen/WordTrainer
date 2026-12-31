@@ -77,6 +77,9 @@ const DECK_LANG: &str = "lower(substr(d.learning_lang, 1, instr(d.learning_lang 
 /// How many words one training session can have.
 const SESSION_LIMIT: i64 = 200;
 const DAILY_BACKUPS: usize = 7;
+/// The deck for words selected in other apps.
+const SAVED_DECK: &str = "Saved words";
+const MAX_SELECTED: usize = 80;
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Debug, PartialEq)]
 pub struct Example {
@@ -434,6 +437,8 @@ impl Db {
 
     pub fn delete_deck(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM decks WHERE id = ?1", [id])?;
+        // SQLite can give the same ID to the next deck.
+        self.conn.execute("DELETE FROM settings WHERE key = 'saved_deck' AND value = CAST(?1 AS TEXT)", [id])?;
         Ok(())
     }
 
@@ -546,6 +551,68 @@ impl Db {
         )?;
         tx.commit()?;
         Ok(saved)
+    }
+
+    /// Adds a word selected in another app to a special deck. If a deck with the same language already
+    /// has the word, returns that one. The result: the word, its deck and if it was there before.
+    pub fn add_selected(&mut self, text: &str) -> Result<(Word, String, bool)> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let term = text.trim_matches(|c: char| " .,;:!?…\"“”„«»()[]".contains(c));
+        if term.is_empty() || term.chars().count() > MAX_SELECTED {
+            return err("Select one word or a short phrase.");
+        }
+        let deck = self.saved_deck()?;
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT w.id FROM words w JOIN decks d ON d.id = w.deck_id
+                     WHERE w.term_key = ?1 AND {DECK_LANG} = (SELECT {DECK_LANG} FROM decks d WHERE d.id = ?2)
+                     ORDER BY d.id = ?2 DESC LIMIT 1"
+                ),
+                params![normalize(term), deck],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match found {
+            Some(id) => id,
+            None => self.save_word(&WordInput { deck_id: deck, term: term.into(), ..Default::default() })?.id,
+        };
+        let word = self.get_word(id)?;
+        let name =
+            self.conn.query_row("SELECT name FROM decks WHERE id = ?1", [word.deck_id], |r| r.get(0))?;
+        Ok((word, name, found.is_some()))
+    }
+
+    /// The ID is remembered, so the user can rename the deck. A new deck takes the languages of the
+    /// biggest one.
+    fn saved_deck(&self) -> Result<i64> {
+        let known: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM decks WHERE id = CAST(?1 AS INTEGER) OR normalize(name) = normalize(?2)
+                 ORDER BY id = CAST(?1 AS INTEGER) DESC LIMIT 1",
+                params![self.get_value("saved_deck")?.unwrap_or_default(), SAVED_DECK],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match known {
+            Some(id) => id,
+            None => {
+                let created = self.conn.execute(
+                    "INSERT INTO decks (name, learning_lang, native_lang, voice_id)
+                     SELECT ?1, learning_lang, native_lang, voice_id FROM decks d
+                     ORDER BY (SELECT count(*) FROM words WHERE deck_id = d.id) DESC LIMIT 1",
+                    [SAVED_DECK],
+                )?;
+                if created == 0 {
+                    return err("First create a deck in WordTrainer.");
+                }
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.set_value("saved_deck", &id.to_string())?;
+        Ok(id)
     }
 
     /// `ignore`: import will also skip these words in the future.
@@ -932,6 +999,32 @@ pub mod tests {
         // A word added by hand is not ignored any more.
         assert!(!db.save_word(&word(deck, "café")).unwrap().duplicate);
         assert_eq!(db.import_words(&file(us)).unwrap(), result(1, 1, 0));
+    }
+
+    #[test]
+    fn selected_words_go_to_special_deck() {
+        let (_d, mut db, deck) = open();
+        db.save_word(&word(deck, "house")).unwrap();
+        let (added, name, existed) = db.add_selected(" “Ubiquitous,”\n").unwrap();
+        assert_eq!((added.term.as_str(), name.as_str(), existed), ("Ubiquitous", SAVED_DECK, false));
+        assert_eq!(db.deck_langs(added.deck_id).unwrap(), db.deck_langs(deck).unwrap());
+
+        // The word is not added twice, even if it is in another deck.
+        assert_eq!(db.add_selected("ubiquitous").unwrap().0.id, added.id);
+        let (_, name, existed) = db.add_selected("House").unwrap();
+        assert_eq!((name.as_str(), existed), ("English", true));
+
+        // The deck can be renamed. After deleting it, a new one is created.
+        db.conn.execute("UPDATE decks SET name = 'Web' WHERE id = ?1", [added.deck_id]).unwrap();
+        assert_eq!(db.add_selected("take  off").unwrap().1, "Web");
+        db.delete_deck(added.deck_id).unwrap();
+        let other = Deck { id: None, name: "Other".into(), ..db.list_decks().unwrap().remove(0) };
+        assert_eq!(db.save_deck(&other).unwrap(), added.deck_id);
+        assert_eq!(db.add_selected("take off").unwrap().1, SAVED_DECK);
+
+        assert!(db.add_selected(" … ").is_err() && db.add_selected(&"long ".repeat(30)).is_err());
+        db.conn.execute("DELETE FROM decks", []).unwrap();
+        assert!(db.add_selected("word").unwrap_err().0.contains("create a deck"));
     }
 
     #[test]

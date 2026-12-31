@@ -5,6 +5,8 @@ mod apkg;
 mod day;
 mod db;
 mod error;
+#[cfg(target_os = "macos")]
+mod service;
 mod system;
 
 use std::{
@@ -82,6 +84,10 @@ fn delete_words(app: AppHandle, state: Shared<State>, ids: Vec<i64>, ignore: boo
 
 #[tauri::command]
 async fn generate_draft(state: Shared<'_, State>, id: i64) -> Result<Word> {
+    fill_word(&state, id).await
+}
+
+pub async fn fill_word(state: &State, id: i64) -> Result<Word> {
     let (word, langs, settings) = {
         let db = state.db();
         let word = db.get_word(id)?;
@@ -278,6 +284,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_tts::init())
         .setup(|app| {
             let open = || -> Result<()> {
@@ -327,8 +334,10 @@ fn main() {
         .expect("failed to start WordTrainer")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = _event {
-                system::show_main(_app);
+            match _event {
+                tauri::RunEvent::Reopen { .. } => system::show_main(_app),
+                tauri::RunEvent::Exit => service::stop(),
+                _ => {}
             }
         });
 }
